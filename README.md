@@ -58,8 +58,14 @@ The `export_to_onnx` module provides functionality for converting audio source s
 - HTDemucs
 - BS Roformer
 - Mel Band Roformer
+- SCNet (`scnet`)
 - mdx23c
 - segm
+
+Only the network itself is exported: STFT / iSTFT run in PyTorch before / after the ONNX or TensorRT model
+(see `models/preprocess.py`). For SCNet the `rfft` / `irfft` inside the separation network are replaced with an
+exact DFT done with matrix multiplications (`models_without_stft/scnet_no_stft.py`), because TensorRT has no FFT
+layer. The exported model has a fixed time length: it is defined by `audio.chunk_size` from the config.
 
 ## Usage
 
@@ -105,6 +111,7 @@ The `export_to_tensorrt` module provides functionality for converting audio sour
 - HTDemucs
 - BS Roformer
 - Mel Band Roformer
+- SCNet (`scnet`)
 - mdx23c
 - segm
 
@@ -141,4 +148,6 @@ python export_to_tensorrt.py \
 - `--model_type`: Model type (htdemucs, bs_roformer, mel_band_roformer, etc.)
 - `--config_path`: Path to the model's configuration file
 - `--output_path`: Path to save the TensorRT engine
-- `--fp16`/`--fp8`: Use FP16 precision (optional)
+- `--fp16`: Use FP16 precision (optional). TensorRT 11 builds only strongly typed networks and has no FP16 flag:
+  there the engine precision follows the ONNX model, and the flag is ignored.
+- `--workspace_gb`: Max builder workspace in GB (optional, default: TensorRT default)
