@@ -15,8 +15,10 @@ from typing import Dict, List, Tuple, Any, Union
 from models.preprocess import STFT, HTDemucs_processor, BS_roformer_processor, Mel_band_roformer_processor, SCNet_processor
 import loralib as lora
 import onnxruntime as ort
-import tensorrt as trt
-import pycuda.driver as cuda
+try:
+    import tensorrt as trt
+except ImportError:  # TensorRT is optional (only for --use_tensorrt)
+    trt = None
 # from tensorrt_engine import Engine
 
 def load_config(model_type: str, config_path: str) -> Union[ConfigDict, OmegaConf]:
@@ -136,6 +138,9 @@ def get_model_from_config(model_type: str, config_path: str) -> Tuple:
     elif model_type == 'scnet':
         from models.scnet import SCNet
         model = SCNet(**config.model)
+    elif model_type == 'my_scnet':
+        from models_without_stft.scnet_no_stft import SCNet_no_stft
+        model = SCNet_no_stft(**config.model)
     elif model_type == 'scnet_tran':
         from models.scnet.scnet_tran import SCNet_Tran
         model = SCNet_Tran(**config.model)
@@ -363,8 +368,10 @@ def demix(
     mix = torch.tensor(mix, dtype=torch.float32)
     preprocessor = None
     mode = 'generic'
-    if use_tensorrt:
+    if use_tensorrt and model_type == 'htdemucs':
         import pycuda.autoinit
+        import pycuda.driver as cuda
+    trt_runner = None
 
     if use_onnx or use_tensorrt or use_compile:
         if model_type == 'htdemucs':
@@ -374,6 +381,8 @@ def demix(
             preprocessor = BS_roformer_processor(**dict(config.model))
         elif model_type == 'mel_band_roformer':
             preprocessor = Mel_band_roformer_processor(**dict(config.model))
+        elif model_type == 'scnet':
+            preprocessor = SCNet_processor(config)
         else:
             preprocessor = STFT(config.audio)
     # Define processing parameters based on the mode
@@ -484,21 +493,11 @@ def demix(
                             
                             
                         else:
-                            x = preprocessor.stft(arr).cpu().numpy()
-                            context = model.create_execution_context()
-                            input_tensor_name = model.get_tensor_name(0)
-                            context.set_input_shape(input_tensor_name, x.shape)
-                            output_tensor_name = model.get_tensor_name(1)
-                            output_tensor_shape = context.get_tensor_shape(output_tensor_name)
-                            output_size = trt.volume(output_tensor_shape) * np.dtype(np.float32).itemsize
-                            d_input = cuda.mem_alloc(x.nbytes)
-                            d_output = cuda.mem_alloc(output_size)
-                            bindings = [int(d_input), int(d_output)]
-                            cuda.memcpy_htod(d_input, x)
-                            context.execute_v2(bindings)
-                            output_data = np.empty(output_tensor_shape, dtype=np.float32)
-                            cuda.memcpy_dtoh(output_data, d_output)
-                            x = preprocessor.istft(torch.tensor(output_data).to(device))
+                            if trt_runner is None:
+                                trt_runner = TensorRTRunner(model)
+                            x = preprocessor.stft(arr)
+                            x = trt_runner(x)
+                            x = preprocessor.istft(x)
                     elif use_compile:
                         if model_type == 'htdemucs':
                             x = preprocessor.stft(arr)
@@ -795,6 +794,33 @@ def load_onnx_model(model_path: str, device: str = 'cpu') -> Any:
         
     except Exception as e:
         raise RuntimeError(f"Failed to load ONNX model from {model_path}: {str(e)}")
+
+
+class TensorRTRunner:
+    """
+    Runs a single input / single output TensorRT engine on torch CUDA tensors (no host round-trip).
+    One execution context is reused for all batches.
+    """
+    def __init__(self, engine):
+        self.engine = engine
+        self.context = engine.create_execution_context()
+        names = [engine.get_tensor_name(i) for i in range(engine.num_io_tensors)]
+        self.input_name = [n for n in names if engine.get_tensor_mode(n) == trt.TensorIOMode.INPUT][0]
+        self.output_name = [n for n in names if engine.get_tensor_mode(n) == trt.TensorIOMode.OUTPUT][0]
+        dtypes = {trt.DataType.FLOAT: torch.float32, trt.DataType.HALF: torch.float16}
+        self.input_dtype = dtypes[engine.get_tensor_dtype(self.input_name)]
+        self.output_dtype = dtypes[engine.get_tensor_dtype(self.output_name)]
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        x = x.to(self.input_dtype).contiguous()
+        self.context.set_input_shape(self.input_name, tuple(x.shape))
+        out_shape = tuple(self.context.get_tensor_shape(self.output_name))
+        y = torch.empty(out_shape, dtype=self.output_dtype, device=x.device)
+        self.context.set_tensor_address(self.input_name, x.data_ptr())
+        self.context.set_tensor_address(self.output_name, y.data_ptr())
+        if not self.context.execute_async_v3(torch.cuda.current_stream(x.device).cuda_stream):
+            raise RuntimeError('TensorRT execution failed')
+        return y.float()
 
 
 def load_engine_model(model_path: str) -> Any:

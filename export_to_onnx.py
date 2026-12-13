@@ -7,9 +7,13 @@ import numpy as np
 import argparse
 import os
 from utils import get_model_from_config, load_start_checkpoint
-from models.preprocess import STFT, HTDemucs_processor, BS_roformer_processor, Mel_band_roformer_processor
+from models.preprocess import STFT, HTDemucs_processor, BS_roformer_processor, Mel_band_roformer_processor, SCNet_processor
 import warnings
 warnings.filterwarnings("ignore")
+
+# torch >= 2.9 uses the dynamo exporter by default; these models are exported with the TorchScript exporter
+import inspect
+EXPORT_KWARGS = {'dynamo': False} if 'dynamo' in inspect.signature(torch.onnx.export).parameters else {}
 
 class ModelExporter:
     def __init__(self, config: Dict[str, Any], model: nn.Module, model_type: str):
@@ -34,6 +38,8 @@ class ModelExporter:
             self.preprocessor = BS_roformer_processor(**dict(config.model))
         elif model_type == 'mel_band_roformer':
             self.preprocessor = Mel_band_roformer_processor(**dict(config.model))
+        elif model_type == 'scnet':
+            self.preprocessor = SCNet_processor(config)
         else:
             self.preprocessor = STFT(config.audio)
 
@@ -86,6 +92,7 @@ class ModelExporter:
                     export_params=True,
                     opset_version=opset_version,
                     do_constant_folding=True,
+                    **EXPORT_KWARGS,
                     input_names=['stft_input', 'raw_audio'],
                     output_names=['output_x', 'output_xt'],
                     dynamic_axes={
@@ -104,6 +111,7 @@ class ModelExporter:
                     export_params=True,
                     opset_version=opset_version,
                     do_constant_folding=True,
+                    **EXPORT_KWARGS,
                     input_names=['stft_input', 'raw_audio'],
                     output_names=['output_x', 'output_xt']
                 )
@@ -117,6 +125,7 @@ class ModelExporter:
                     export_params=True,
                     opset_version=opset_version,
                     do_constant_folding=True,
+                    **EXPORT_KWARGS,
                     input_names=['input'],
                     output_names=['output'],
                     dynamic_axes={
@@ -133,6 +142,7 @@ class ModelExporter:
                     export_params=True,
                     opset_version=opset_version,
                     do_constant_folding=True,
+                    **EXPORT_KWARGS,
                     input_names=['input'],
                     output_names=['output']
                 )
@@ -204,7 +214,7 @@ def export_model_to_onnx(
 def parse_args():
     parser = argparse.ArgumentParser(description='Export PyTorch model to ONNX format')
     parser.add_argument('--model_type', type=str, required=True,
-                      help='Type of model (htdemucs, bs_roformer, mel_band_roformer, etc.)')
+                      help='Type of model (htdemucs, bs_roformer, mel_band_roformer, scnet, etc.)')
     parser.add_argument('--config_path', type=str, required=True,
                       help='Path to model configuration file')
     parser.add_argument('--checkpoint_path', type=str, required=True,
