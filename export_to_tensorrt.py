@@ -6,7 +6,7 @@ from typing import Dict, Any, Union, List
 import onnx
 import torch
 import onnxruntime as ort
-from models.preprocess import STFT, HTDemucs_processor, BS_roformer_processor, Mel_band_roformer_processor, SCNet_processor
+from models.preprocess import STFT, HTDemucs_processor, BS_roformer_processor, Mel_band_roformer_processor, SCNet_processor, SCFormer_processor
 
 class TensorRTExporter:
     def __init__(self, onnx_path: str, model_type: str, config: Dict[str, Any], workspace_gb: float = 0):
@@ -37,6 +37,8 @@ class TensorRTExporter:
             self.preprocessor = Mel_band_roformer_processor(**dict(config.model))
         elif model_type == 'scnet':
             self.preprocessor = SCNet_processor(config)
+        elif model_type in ('sc_former', 'scnet_roformer'):
+            self.preprocessor = SCFormer_processor(config)
         else:
             self.preprocessor = STFT(config.audio)
 
@@ -111,7 +113,8 @@ class TensorRTExporter:
             if has_fp16_flag:
                 self.config.set_flag(trt.BuilderFlag.FP16)
             else:
-                print(f"TensorRT {trt.__version__} has no FP16 builder flag: the engine precision follows the ONNX model")
+                print(f"TensorRT {trt.__version__} has no FP16 builder flag: the engine precision follows the ONNX model "
+                      f"(for an fp16 engine export the ONNX with export_to_onnx.py --fp16)")
         
         self.parser = trt.OnnxParser(self.network, self.logger)
         

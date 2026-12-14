@@ -59,13 +59,16 @@ The `export_to_onnx` module provides functionality for converting audio source s
 - BS Roformer
 - Mel Band Roformer
 - SCNet (`scnet`)
+- SC-Former (`sc_former`, old name `scnet_roformer`)
 - mdx23c
 - segm
 
 Only the network itself is exported: STFT / iSTFT run in PyTorch before / after the ONNX or TensorRT model
 (see `models/preprocess.py`). For SCNet the `rfft` / `irfft` inside the separation network are replaced with an
 exact DFT done with matrix multiplications (`models_without_stft/scnet_no_stft.py`), because TensorRT has no FFT
-layer. The exported model has a fixed time length: it is defined by `audio.chunk_size` from the config.
+layer. The same DFT is used for SC-Former (`models_without_stft/sc_former_no_stft.py`); there the rotary
+embedding tables are also given as constants, because building them in the graph crashes the TorchScript ONNX
+exporter. The exported model has a fixed time length: it is defined by `audio.chunk_size` from the config.
 
 ## Usage
 
@@ -102,6 +105,10 @@ python export_to_onnx.py \
 - `--output_path`: Path to save the ONNX model
 - `--opset_version`: ONNX opset version (default is 17)
 - `--force_cpu`: Force CPU usage even if CUDA is available
+- `--fp16`: Export the network in fp16 (optional, best done on GPU). GroupNorm / LayerNorm, rotary embeddings and
+  the SCNet / SC-Former DFT stay in fp32, as with torch autocast; model inputs and outputs stay fp32, so inference
+  works the same way (see `models_without_stft/fp16.py`). Use it for fp16 TensorRT engines on TensorRT 11 and for
+  onnxruntime CUDA. The export check compares onnxruntime with torch by relative L2 error instead of per element.
 
 # Exporting to TensorRT
 
@@ -112,6 +119,7 @@ The `export_to_tensorrt` module provides functionality for converting audio sour
 - BS Roformer
 - Mel Band Roformer
 - SCNet (`scnet`)
+- SC-Former (`sc_former`, old name `scnet_roformer`)
 - mdx23c
 - segm
 
@@ -149,5 +157,6 @@ python export_to_tensorrt.py \
 - `--config_path`: Path to the model's configuration file
 - `--output_path`: Path to save the TensorRT engine
 - `--fp16`: Use FP16 precision (optional). TensorRT 11 builds only strongly typed networks and has no FP16 flag:
-  there the engine precision follows the ONNX model, and the flag is ignored.
+  there the engine precision follows the ONNX model, and the flag is ignored. For an fp16 engine on TensorRT 11
+  export the ONNX model with `export_to_onnx.py --fp16`.
 - `--workspace_gb`: Max builder workspace in GB (optional, default: TensorRT default)

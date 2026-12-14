@@ -53,14 +53,18 @@ class DFTFeatureConversion(nn.Module):
 
     def forward(self, x):
         # B, C, F, T = x.shape
+        # computed in fp32; the result is returned in the input dtype (matters only for fp16 networks)
+        dtype_in = x.dtype
         x = x.float()
         if not self.inverse:
             re, im = self._get_mats(int(x.shape[3]), x.device)
-            return torch.cat([torch.matmul(x, re), torch.matmul(x, im)], dim=1)
-        c = self.channels // 2
-        k = int(x.shape[3])  # static: T is fixed by audio.chunk_size
-        re, im = self._get_mats(2 * (k - 1), x.device)  # same default output length as torch.fft.irfft
-        return torch.matmul(x[:, :c], re) + torch.matmul(x[:, c:], im)
+            y = torch.cat([torch.matmul(x, re), torch.matmul(x, im)], dim=1)
+        else:
+            c = self.channels // 2
+            k = int(x.shape[3])  # static: T is fixed by audio.chunk_size
+            re, im = self._get_mats(2 * (k - 1), x.device)  # same default output length as torch.fft.irfft
+            y = torch.matmul(x[:, :c], re) + torch.matmul(x[:, c:], im)
+        return y.to(dtype_in)
 
 
 class SCNet_no_stft(SCNet):

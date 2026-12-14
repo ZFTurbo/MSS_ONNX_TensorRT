@@ -567,3 +567,55 @@ class SCNet_processor:
     
 
         
+
+
+class SCFormer_processor:
+    """
+    STFT / iSTFT of models.sc_former.SCFormer around the exported network (models_without_stft/sc_former_no_stft.py).
+    stft() keeps the mixture spectrogram: istft() multiplies it by the predicted complex masks.
+    """
+    def __init__(self, config):
+        self.sources = list(config.model.sources)
+        self.audio_channels = config.model.audio_channels
+        self.nfft = config.model.nfft
+        self.hop_length = config.model.hop_size
+        n = torch.arange(self.nfft, dtype=torch.float64)
+        self.window = (0.5 * (1 - torch.cos(2 * math.pi * (n + 1) / (self.nfft + 1)))).float()
+        self.spec = None
+        self.length = None
+
+    def stft(self, x):
+        x = x.float()
+        B, C, L = x.shape
+        frames = math.ceil(L / self.hop_length) + self.nfft // self.hop_length - 1
+        # the number of frames must be even for the RFFT inside the separation network
+        frames += frames % 2
+        window = self.window.to(x.device)
+        pad_left = self.nfft - self.hop_length
+        pad_right = (frames - 1) * self.hop_length + self.nfft - pad_left - L
+        x = F.pad(x, (pad_left, pad_right)).reshape(B * C, -1)
+        spec = torch.stft(x, self.nfft, self.hop_length, window=window, center=False, return_complex=True)
+        spec = spec[:, :-1].reshape(B, C, -1, frames)
+        self.spec = spec
+        self.length = L
+        x = torch.view_as_real(spec).permute(0, 1, 4, 2, 3).reshape(B, C * 2, spec.shape[2], frames)
+        return x.contiguous()
+
+    def istft(self, masks):
+        spec = self.spec
+        B, C, Fr, T = spec.shape
+        S = masks.shape[1]
+        masks = masks.float().view(B, S, C, 2, Fr, T)
+        masks = torch.view_as_complex(masks.permute(0, 1, 2, 4, 5, 3).contiguous())
+        x = spec.unsqueeze(1) * masks
+
+        window = self.window.to(x.device)
+        x = F.pad(x.reshape(-1, Fr, T), (0, 0, 0, 1))
+        frames = torch.fft.irfft(x, n=self.nfft, dim=1) * window[:, None]
+        total = (T - 1) * self.hop_length + self.nfft
+        fold = dict(output_size=(1, total), kernel_size=(1, self.nfft), stride=(1, self.hop_length))
+        y = F.fold(frames, **fold).reshape(B, S, C, total)
+        envelope = (window ** 2)[None, :, None].expand(1, -1, T)
+        envelope = F.fold(envelope, **fold).reshape(total)
+        pad_left = self.nfft - self.hop_length
+        return y[..., pad_left:pad_left + self.length] / envelope[pad_left:pad_left + self.length]
