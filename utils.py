@@ -12,7 +12,7 @@ from ml_collections import ConfigDict
 from omegaconf import OmegaConf
 from tqdm.auto import tqdm
 from typing import Dict, List, Tuple, Any, Union
-from models.preprocess import STFT, HTDemucs_processor, BS_roformer_processor, Mel_band_roformer_processor, SCNet_processor
+from models.preprocess import STFT, HTDemucs_processor, BS_roformer_processor, Mel_band_roformer_processor, SCNet_processor, SCFormer_processor
 import loralib as lora
 import onnxruntime as ort
 try:
@@ -141,6 +141,12 @@ def get_model_from_config(model_type: str, config_path: str) -> Tuple:
     elif model_type == 'my_scnet':
         from models_without_stft.scnet_no_stft import SCNet_no_stft
         model = SCNet_no_stft(**config.model)
+    elif model_type in ('sc_former', 'scnet_roformer'):  # 'scnet_roformer' is the old name of sc_former
+        from models.sc_former import SCFormer
+        model = SCFormer(**config.model)
+    elif model_type in ('my_sc_former', 'my_scnet_roformer'):
+        from models_without_stft.sc_former_no_stft import SCFormer_no_stft
+        model = SCFormer_no_stft(**config.model)
     elif model_type == 'scnet_tran':
         from models.scnet.scnet_tran import SCNet_Tran
         model = SCNet_Tran(**config.model)
@@ -383,6 +389,8 @@ def demix(
             preprocessor = Mel_band_roformer_processor(**dict(config.model))
         elif model_type == 'scnet':
             preprocessor = SCNet_processor(config)
+        elif model_type in ('sc_former', 'scnet_roformer'):
+            preprocessor = SCFormer_processor(config)
         else:
             preprocessor = STFT(config.audio)
     # Define processing parameters based on the mode
